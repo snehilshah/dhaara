@@ -176,3 +176,48 @@ type Printer interface {
 	Printf(format string, a ...any)
 	Println(msg string)
 }
+
+// Link returns the address that opens a file or folder in Drive. Only
+// people it is shared with (and you) can open it.
+func (d *Drive) Link(ctx context.Context, id string) (string, error) {
+	var out struct {
+		Link string `json:"webViewLink"`
+	}
+	err := d.CallJSON(ctx, "GET", d.APIURL("/files/"+url.PathEscape(id), url.Values{"fields": {"webViewLink"}}), nil, &out)
+	if err == nil && out.Link == "" {
+		err = fmt.Errorf("Google sent no link for this item")
+	}
+	return out.Link, err
+}
+
+// ShareAnyone lets anyone with the link view the item.
+func (d *Drive) ShareAnyone(ctx context.Context, id string) error {
+	return d.CallJSON(ctx, "POST", d.APIURL("/files/"+url.PathEscape(id)+"/permissions", url.Values{"fields": {"id"}}),
+		map[string]any{"role": "reader", "type": "anyone"}, nil)
+}
+
+// Unshare takes away "anyone with the link" access. It reports whether
+// there was any to take away; sharing with named people stays.
+func (d *Drive) Unshare(ctx context.Context, id string) (bool, error) {
+	var out struct {
+		Permissions []struct {
+			ID   string `json:"id"`
+			Type string `json:"type"`
+		} `json:"permissions"`
+	}
+	base := "/files/" + url.PathEscape(id) + "/permissions"
+	if err := d.CallJSON(ctx, "GET", d.APIURL(base, url.Values{"fields": {"permissions(id,type)"}}), nil, &out); err != nil {
+		return false, err
+	}
+	found := false
+	for _, p := range out.Permissions {
+		if p.Type != "anyone" {
+			continue
+		}
+		if _, err := d.Call(ctx, "DELETE", d.APIURL(base+"/"+url.PathEscape(p.ID), nil), nil, nil, http.StatusNoContent, http.StatusOK); err != nil {
+			return found, err
+		}
+		found = true
+	}
+	return found, nil
+}

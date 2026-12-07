@@ -156,7 +156,7 @@ counts against storage.
 
 A snapshot lists the folder once, then copies file by file. Running
 `status` while it runs is fine. Changing the same Drive folder isn't:
-`apply`, `upload`, `download` and `snapshot` each lock the folder, and a
+`apply`, `copy` (uploading) and `snapshot` each lock the folder, and a
 second one stops straight away with "another dhaara run is changing the
 Drive folder …", changing nothing (its plan stays pending). Run it again once the first has finished.
 
@@ -178,30 +178,44 @@ it sees only files it uploaded itself. Files added to a synced folder from
 Drive's website, another app or another person are invisible to it: they
 are never downloaded or removed.
 
-## Other commands
+## Single files and folders
 
-    dhaara upload ~/Reports                 # upload, or continue an earlier upload
-    dhaara upload ~/Reports --dry-run       # show what would be uploaded
-    dhaara upload ~/Reports --verify-only   # check Drive against the local folder
-    dhaara snapshot Music                   # full copy on Drive (see above)
+No pairing needed. Exactly one side starts with `drive:`:
 
-Download (dhaara can only download folders it uploaded):
+    dhaara copy ~/report.pdf drive:Work/                upload into Work (made if missing)
+    dhaara copy ~/report.pdf drive:Work/final.pdf       ... under a new name
+    dhaara copy ~/a.pdf ~/b.pdf ~/Photos drive:Work/    several things, into one folder
+    dhaara copy drive:Work/report.pdf ~/Downloads/      download into a folder
+    dhaara copy drive:Backup/Photos ~/Photos-restored   a folder, under a new name
+    dhaara ls drive:Work                                what's there (ls -l: sizes, times)
+    dhaara link drive:Work/report.pdf                   its address; stays private
+    dhaara share drive:Work/report.pdf                  anyone with the link can view it
+    dhaara share --off drive:Work/report.pdf            ... not any more
 
-    dhaara download Reports ~/Downloads/Reports
-    dhaara download Reports --dry-run
-
-Downloads resume after a stop, are checked against Drive's MD5 before being
-put in place (never a half-written file under the real name), get their
-original modified time back, and skip files that are already identical.
-Local files that differ from Drive are left alone unless you add
-`--overwrite`. Unsafe names on Drive (like `..` or names with `/`) are skipped.
-
-Uploading again adds new files and replaces changed ones (the old copy goes to
-Drive's trash). It does not remove files from Drive that you deleted or
-renamed locally; a two-way pairing does.
-
-Run the same command again at any time; finished files are skipped and
-half-uploaded files continue where they stopped. Options: `dhaara --help`.
+- **Where things land** depends only on what you type, so running the same
+  command twice gives the same result:
+  - A destination ending in `/` (or `drive:` alone, or `.`) means "into
+    this folder, under the source's own name".
+  - Without it, the destination is the exact new path, and only one source
+    is allowed.
+  - Aiming a file at an existing folder without the `/` is an error that
+    says to add it.
+- **Already there:** a file with the same contents is skipped. One with
+  different contents is replaced only after you say yes, or with
+  `--replace`. The old copy goes to Drive's trash, or this computer's.
+  `--dry-run` shows what would happen.
+- **Checked like everything else:** uploads and downloads resume after a
+  stop and are checked against Drive's MD5, and every upload is checked
+  again at the end. A download never leaves a half-written file under the
+  real name, and gets the original modified time back.
+- **Exclusions** apply inside copied folders, and the files left out are
+  listed. A file named on the command line is always copied.
+- **What dhaara can see:** it sees only what it created. When `copy` makes
+  a new folder at the top of My Drive, it says so: a folder with that name
+  made on Drive's website is a different one, invisible to dhaara. `ls`
+  marks dhaara's own folders (`dhaara data`, snapshots).
+- `link` and `ls` print their results on standard output, so they can be
+  piped. Progress and questions go to standard error.
 
 ## How it works
 
@@ -227,7 +241,7 @@ Files: sign-in in `~/.config/dhaara/`, resume data and logs in
 ## Code layout
 
     cmd/dhaara/          the command: options, help, exit codes
-    internal/engine/     pairings (status, apply), sync, follow, phone, upload, download, snapshot
+    internal/engine/     pairings (status, apply), sync, follow, phone, copy, ls, link, snapshot
     internal/gdrive/     Google sign-in, Drive API calls, retries and pacing
     internal/adb/        file operations on an Android phone through adb
     internal/exclude/    exclusion patterns

@@ -56,6 +56,7 @@ type fakeFile struct {
 	ID, Name, Mime, Parent, MD5, ModifiedTime string
 	Data                                      []byte
 	Trashed                                   bool
+	Anyone                                    bool // shared with anyone who has the link
 }
 
 type fakeSession struct {
@@ -142,7 +143,7 @@ func drop(w http.ResponseWriter) {
 }
 
 func (fd *fakeDrive) meta(f *fakeFile) map[string]any {
-	m := map[string]any{"id": f.ID, "name": f.Name, "mimeType": f.Mime}
+	m := map[string]any{"id": f.ID, "name": f.Name, "mimeType": f.Mime, "webViewLink": "https://drive.example/" + f.ID}
 	if f.Mime != gdrive.FolderMime {
 		m["size"] = strconv.Itoa(len(f.Data))
 		m["md5Checksum"] = f.MD5
@@ -293,6 +294,36 @@ func (fd *fakeDrive) serve(w http.ResponseWriter, r *http.Request) {
 		m := fd.meta(f)
 		fd.mu.Unlock()
 		writeJSON(w, 200, m)
+
+	case strings.HasPrefix(path, "/drive/v3/files/") && strings.Contains(path, "/permissions"):
+		id, rest, _ := strings.Cut(strings.TrimPrefix(path, "/drive/v3/files/"), "/permissions")
+		f := fd.files[id]
+		if f == nil {
+			fd.mu.Unlock()
+			apiErr(w, 404, "notFound", "no such file")
+			return
+		}
+		var reply any = map[string]any{}
+		switch {
+		case r.Method == "POST":
+			f.Anyone = true
+			fd.counts["share"]++
+			reply = map[string]any{"id": "anyoneWithLink"}
+		case r.Method == "GET":
+			perms := []map[string]any{{"id": "owner", "type": "user"}}
+			if f.Anyone {
+				perms = append(perms, map[string]any{"id": "anyoneWithLink", "type": "anyone"})
+			}
+			reply = map[string]any{"permissions": perms}
+		case r.Method == "DELETE" && rest == "/anyoneWithLink":
+			f.Anyone = false
+			fd.counts["unshare"]++
+			fd.mu.Unlock()
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		fd.mu.Unlock()
+		writeJSON(w, 200, reply)
 
 	case strings.HasPrefix(path, "/drive/v3/files/"):
 		f := fd.files[strings.TrimPrefix(path, "/drive/v3/files/")]

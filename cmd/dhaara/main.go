@@ -22,7 +22,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"path"
 	"path/filepath"
 	"runtime/debug"
 	"slices"
@@ -57,12 +56,18 @@ Day to day (like apt update and apt upgrade):
   dhaara status [NAME]                         check everything; changes nothing
   dhaara apply [NAME]                          check again, show the plan, ask, then do it
 
-One-off commands:
-  dhaara upload [options] FOLDER               add and update on Drive, never removes
-  dhaara download [options] DRIVE_PATH [FOLDER]
-  dhaara snapshot [options] DRIVE_PATH         full copy, made on Drive
+Single files and folders (no pairing needed):
+  dhaara copy SRC... DST                       exactly one side starts with drive:
+  dhaara ls [-l] [drive:PATH]                  what's on Drive (only what dhaara created)
+  dhaara link drive:PATH                       the item's address (stays private)
+  dhaara share [--off] drive:PATH              let anyone with the link view it (or stop)
+  dhaara snapshot [options] DRIVE_PATH         full copy of a Drive folder, made on Drive
 
-A Drive path starts at My Drive, like "Reports" or "Work/Reports".
+A Drive path starts at My Drive, like drive:Reports or drive:Work/Reports.
+For copy, a destination ending in "/" means "into this folder"; without it,
+it's the new name. The same contents are skipped; different contents are
+replaced only after you say yes (or with --replace), the old copy going to
+the trash.
 
 Examples:
   dhaara add music ~/Music drive:Music
@@ -71,6 +76,9 @@ Examples:
   dhaara status -v                             ... every step, and how it was worked out
   dhaara apply                                 carry it out: Drive first, then the phone
   dhaara apply --yes                           exactly what the last status showed, without asking
+  dhaara copy ~/report.pdf drive:Work/         upload into Work (made if missing)
+  dhaara copy drive:Work/report.pdf ~/Downloads/
+  dhaara copy ~/Photos drive:Backup/Photos-2026   a folder, under a new name
 
 Exclusions: one pattern per line in ~/.config/dhaara/exclude (every folder),
 plus --exclude when adding a pairing (that pairing only) or for one-off commands.
@@ -83,10 +91,12 @@ Options:
 
 // replaced tells users of the old commands what to run now.
 var replaced = map[string]string{
-	"sync":    "dhaara add NAME FOLDER drive:PATH once, then dhaara status and dhaara apply",
-	"pull":    "dhaara add NAME FOLDER drive:PATH --follow once, then dhaara status and dhaara apply",
-	"phone":   "dhaara add NAME phone:/sdcard/PATH once (to a pairing), then dhaara status and dhaara apply",
-	"pending": "dhaara status (or dhaara status -v for every step)",
+	"sync":     "dhaara add NAME FOLDER drive:PATH once, then dhaara status and dhaara apply",
+	"pull":     "dhaara add NAME FOLDER drive:PATH --follow once, then dhaara status and dhaara apply",
+	"phone":    "dhaara add NAME phone:/sdcard/PATH once (to a pairing), then dhaara status and dhaara apply",
+	"pending":  "dhaara status (or dhaara status -v for every step)",
+	"upload":   "dhaara copy FOLDER drive:PATH/ (or drive:NEWNAME)",
+	"download": "dhaara copy drive:PATH FOLDER/",
 }
 
 // command is what the user asked for.
@@ -97,6 +107,9 @@ type command struct {
 	verbose  bool
 	exitCode bool
 	add      engine.AddOptions
+	copy     engine.CopyOptions
+	long     bool // ls -l
+	off      bool // share --off
 }
 
 func main() {
@@ -138,7 +151,7 @@ func realMain(args []string) int {
 		os.Exit(exitStopped)
 	}()
 
-	changes := cfg.Mode == "apply" || cfg.Mode == "upload" || cfg.Mode == "download" || cfg.Mode == "snapshot"
+	changes := cfg.Mode == "apply" || cfg.Mode == "copy" || cfg.Mode == "snapshot"
 	if changes && !cfg.NoInhibit && !cfg.VerifyOnly && !cfg.DryRun {
 		release := platform.InhibitSleep()
 		defer release()
@@ -153,12 +166,14 @@ func realMain(args []string) int {
 		err = engine.Status(ctx, cfg, ui, c.name, c.verbose, c.exitCode)
 	case "apply":
 		err = engine.ApplyPairings(ctx, cfg, ui, c.name)
-	case "download":
-		_, err = engine.Download(ctx, cfg, ui)
+	case "copy":
+		err = engine.Copy(ctx, cfg, ui, os.Stdout, c.args[:len(c.args)-1], c.args[len(c.args)-1], c.copy)
+	case "ls":
+		err = engine.List(ctx, cfg, ui, os.Stdout, c.name, c.long)
+	case "link", "share":
+		err = engine.Link(ctx, cfg, ui, os.Stdout, c.name, cfg.Mode == "share", c.off)
 	case "snapshot":
 		err = engine.Snapshot(ctx, cfg, ui)
-	default:
-		_, err = engine.Upload(ctx, cfg, ui)
 	}
 	code := exitCode(ctx, err, ui)
 	if code != exitOK || c.verbose || changes {
@@ -212,7 +227,7 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 		return c, errors.New("say what to do, like: dhaara status")
 	}
 	switch cmd := args[0]; cmd {
-	case "add", "forget", "status", "apply", "upload", "download", "snapshot":
+	case "add", "forget", "status", "apply", "copy", "ls", "link", "share", "snapshot":
 		cfg.Mode = cmd
 		args = args[1:]
 	case "help", "-h", "-help", "--help":
@@ -220,17 +235,16 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 		return c, flag.ErrHelp
 	default:
 		if hint, ok := replaced[cmd]; ok {
-			return c, fmt.Errorf("dhaara %s is replaced by pairings: %s. See dhaara help", cmd, hint)
+			return c, fmt.Errorf("dhaara %s is replaced: use %s. See dhaara help", cmd, hint)
 		}
 		if strings.HasPrefix(cmd, "-") {
 			return c, fmt.Errorf("say what to do before the options, like: dhaara status %s", cmd)
 		}
 		if strings.ContainsAny(cmd, "/~.") {
-			return c, fmt.Errorf("unknown command %q. To upload a folder: dhaara upload %s", cmd, cmd)
+			return c, fmt.Errorf("unknown command %q. To copy it to Drive: dhaara copy %s drive:PATH/", cmd, cmd)
 		}
 		return c, fmt.Errorf("unknown command %q. See dhaara help", cmd)
 	}
-	cfg.Download = cfg.Mode == "download"
 
 	fs := flag.NewFlagSet("dhaara "+cfg.Mode, flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -242,12 +256,12 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 	fs.BoolVar(&c.exitCode, "exit-code", false, "status: exit with 3 when changes are pending")
 	fs.BoolVar(&cfg.Yes, "yes", false, "apply: don't check again or ask; do exactly what the last status saved")
 	fs.BoolVar(&cfg.AllowManyRemovals, "allow-many-removals", false, "apply: allow removing more than a quarter of a place's files")
-	fs.StringVar(&cfg.RemoteName, "dest-name", "", "upload: Drive path, like Work/Reports (default: the folder's name)")
+	fs.BoolVar(&c.copy.Replace, "replace", false, "copy: replace files whose contents differ, without asking")
+	fs.BoolVar(&c.long, "l", false, "ls: show sizes and modified times")
+	fs.BoolVar(&c.off, "off", false, "share: stop letting anyone with the link view it")
 	fs.IntVar(&cfg.Workers, "workers", 3, "files transferred at the same time, 1-8")
-	chunkMB := fs.Int("chunk-mb", 8, "upload, apply: chunk size in MiB, 1-256; smaller files go up in a single request")
-	fs.BoolVar(&cfg.VerifyOnly, "verify-only", false, "upload: change nothing; check Drive against the folder")
-	fs.BoolVar(&cfg.DryRun, "dry-run", false, "upload, download, snapshot: change nothing; show what would be done")
-	fs.BoolVar(&cfg.Overwrite, "overwrite", false, "download: replace local files that differ from Drive")
+	chunkMB := fs.Int("chunk-mb", 8, "copy, apply: chunk size in MiB, 1-256; smaller files go up in a single request")
+	fs.BoolVar(&cfg.DryRun, "dry-run", false, "copy, snapshot: change nothing; show what would be done")
 	fs.BoolVar(&cfg.NoInhibit, "no-inhibit", false, "let the laptop sleep during transfers")
 	var flagExclude []string
 	fs.Func("exclude", "leave out files matching this pattern (repeatable; see above)", func(v string) error {
@@ -285,14 +299,14 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 		"exit-code":           {"status"},
 		"yes":                 {"apply"},
 		"allow-many-removals": {"apply"},
-		"dest-name":           {"upload"},
-		"chunk-mb":            {"upload", "apply"},
-		"verify-only":         {"upload"},
-		"dry-run":             {"upload", "download", "snapshot"},
-		"overwrite":           {"download"},
-		"exclude":             {"add", "upload", "download", "snapshot"},
+		"replace":             {"copy"},
+		"l":                   {"ls"},
+		"off":                 {"share"},
+		"chunk-mb":            {"copy", "apply"},
+		"dry-run":             {"copy", "snapshot"},
+		"exclude":             {"add", "copy", "snapshot"},
 		"adb":                 {"add", "status", "apply"},
-		"workers":             {"upload", "download", "snapshot", "apply"},
+		"workers":             {"copy", "snapshot", "apply"},
 	}
 	for name, modes := range allowed {
 		if set[name] && !slices.Contains(modes, cfg.Mode) {
@@ -333,25 +347,30 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 		if len(positional) == 1 {
 			c.name = positional[0]
 		}
-	case "download":
-		if err := need(1, 2, "DRIVE_PATH [FOLDER]"); err != nil {
+	case "copy":
+		if err := need(2, 1000, "SRC... DST   (one side starts with drive:)"); err != nil {
 			return c, err
 		}
-		cfg.RemoteName = strings.TrimPrefix(positional[0], "drive:")
-		cfg.Source = path.Base(strings.Trim(cfg.RemoteName, "/"))
-		if len(positional) == 2 {
-			cfg.Source = expandHome(positional[1], home)
+		for _, a := range positional {
+			c.args = append(c.args, expandHome(a, home))
 		}
+	case "ls":
+		if err := need(0, 1, "[drive:PATH]"); err != nil {
+			return c, err
+		}
+		if len(positional) == 1 {
+			c.name = positional[0]
+		}
+	case "link", "share":
+		if err := need(1, 1, "drive:PATH"); err != nil {
+			return c, err
+		}
+		c.name = positional[0]
 	case "snapshot":
 		if err := need(1, 1, "DRIVE_PATH"); err != nil {
 			return c, err
 		}
 		cfg.RemoteName = strings.TrimPrefix(positional[0], "drive:")
-	default: // upload
-		if err := need(1, 1, "FOLDER"); err != nil {
-			return c, err
-		}
-		cfg.Source = expandHome(positional[0], home)
 	}
 	if cfg.RemoteName != "" {
 		if _, err := gdrive.SplitDrivePath(cfg.RemoteName); err != nil {
@@ -363,9 +382,6 @@ func parseFlags(args []string, stderr io.Writer) (command, error) {
 	}
 	if *chunkMB < 1 || *chunkMB > 256 {
 		return c, errors.New("--chunk-mb must be between 1 and 256")
-	}
-	if cfg.VerifyOnly && cfg.DryRun {
-		return c, errors.New("use either --verify-only or --dry-run, not both")
 	}
 	cfg.ChunkSize = int64(*chunkMB) << 20 // a multiple of 256 KiB, as Google requires
 

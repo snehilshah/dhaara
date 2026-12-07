@@ -208,7 +208,7 @@ Requests for the 51-folder / 2,870-file music folder:
 | 0 | Structured steps, Drive prediction, lock (done 2026-11-23) | |
 | 1 | Parallel listing and per-run cache (done 2026-11-23; the flat index moved to 5) | v0.0.4 |
 | 2 | Config, `add` / `status` / `apply` / `forget`, merged plan (done 2026-11-23) | v0.1.0 |
-| 3 | `copy`, `ls`, `link`, `share` | |
+| 3 | `copy`, `ls`, `link`, `share`; `upload` and `download` replaced (done 2026-11-24) | |
 | 4 | History, restore points, `restore`, `prune`, `backup --full` skip, `resolve`, phone `--two-way`, base per phone, conflicts shown with dates and sizes | v0.2.0 |
 | 5 | Flat index and changes feed | |
 | 6 | Streaming: service-account sign-in, `serve`, `playlist` | |

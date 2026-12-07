@@ -30,8 +30,15 @@ func TestCommands(t *testing.T) {
 	if c, err := parse(t, "apply", "--yes"); err != nil || !c.cfg.Yes || c.name != "" {
 		t.Errorf("apply --yes: %+v %v", c, err)
 	}
-	if c, err := parse(t, "download", "drive:Work/Reports"); err != nil || c.cfg.RemoteName != "Work/Reports" || c.cfg.Source != "Reports" {
-		t.Errorf("download: %+v %v", c, err)
+	if c, err := parse(t, "copy", "~/a.pdf", "~/b.pdf", "drive:Work/", "--replace"); err != nil || !c.copy.Replace ||
+		strings.Join(c.args, "|") != filepath.Join(home, "a.pdf")+"|"+filepath.Join(home, "b.pdf")+"|drive:Work/" {
+		t.Errorf("copy: %+v %v", c, err)
+	}
+	if c, err := parse(t, "ls", "-l", "drive:Work"); err != nil || !c.long || c.name != "drive:Work" {
+		t.Errorf("ls -l: %+v %v", c, err)
+	}
+	if c, err := parse(t, "share", "--off", "drive:Work/a.pdf"); err != nil || !c.off || c.name != "drive:Work/a.pdf" {
+		t.Errorf("share --off: %+v %v", c, err)
 	}
 }
 
@@ -40,13 +47,16 @@ func TestBadCommands(t *testing.T) {
 		args []string
 		want string
 	}{
-		{[]string{"sync", "~/Reports"}, "replaced by pairings"},
+		{[]string{"sync", "~/Reports"}, "is replaced: use dhaara add"},
 		{[]string{"pending"}, "dhaara status"},
-		{[]string{"~/Reports"}, "dhaara upload ~/Reports"},
+		{[]string{"~/Reports"}, "dhaara copy ~/Reports drive:PATH/"},
+		{[]string{"upload", "~/Reports"}, "dhaara copy FOLDER"},
+		{[]string{"copy", "~/a.pdf"}, "usage"},
+		{[]string{"link", "--off", "drive:x"}, "--off is only for share"},
 		{[]string{"stauts"}, "unknown command"},
 		{[]string{"status", "--yes"}, "--yes is only for apply"},
 		{[]string{"apply", "a", "b"}, "usage"},
-		{[]string{"download", "Work/../x"}, "bad Drive folder path"},
+		{[]string{"snapshot", "Work/../x"}, "bad Drive folder path"},
 		{[]string{"add", "music"}, "usage"},
 	} {
 		_, err := parse(t, tc.args...)
