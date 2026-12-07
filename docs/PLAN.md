@@ -1,7 +1,9 @@
 # Dhaara redesign plan
 
-Status: agreed direction, not started. Based on the advisory review of
-2026-11-15, plus later decisions. Phases are built and released in order.
+Design notes behind dhaara's redesign, based on an advisory review on
+2026-11-15 plus later decisions. Phases 0–3 and 6 are built; the
+[roadmap](ROADMAP.md) lists what's left. Phases are built and released in
+order.
 
 ## Goals
 
@@ -31,7 +33,7 @@ goes to history or a trash).
 | `dhaara DIR`, `upload DIR` | `copy DIR drive:Work/` |
 | `download X DIR` | `copy drive:X DIR` |
 | `--overwrite`, `--dest-name` | `--replace`; `--dest-name` is gone |
-| (none) | `ls`, `link`, `share`, `history`, `restore`, `prune`, `resolve`, `forget`, `login`, `doctor`, `serve`, `playlist`, `--json`, zsh completion |
+| (none) | `ls`, `link`, `share`, `history`, `restore`, `prune`, `resolve`, `forget`, `login`, `doctor`, `playlist`, `--json`, zsh completion |
 
 Grammar: everything not on this computer has a prefix (`drive:`, `phone:`),
 source before destination. Unknown commands are errors. Results on stdout,
@@ -47,7 +49,7 @@ first-sync rules don't return.
 **As built in phase 2 (2026-11-23):**
 - No migration was needed. State stays keyed by the local and Drive paths
   (and the phone folder), so a pairing over folders that already synced
-  carries on. Tested, and checked live on the music folder: status took
+  carries on. Tested, and checked live on a 2,864-file music folder: status took
   10.9 s, with no first sync.
 - `upload`, `download` and `snapshot` stay until `copy` (phase 3) and
   `backup` (phase 4) replace them.
@@ -74,7 +76,7 @@ Sync already works this way between the laptop and Drive. The plan extends
 it to the phone, and to followers' local edits.
 
 **Phone roles**
-- `--two-way` (for example the music phone, where Geet saves lyrics): phone
+- `--two-way` (for example a music phone where a lyrics app saves lyrics into songs): phone
   edits, additions and removals come back. The merged plan on the curating
   laptop runs: phone → here, here ↔ Drive, Drive → phone. Each step is shown
   in `status`, and a phone edit lands on Drive only after you apply it.
@@ -82,7 +84,7 @@ it to the phone, and to followers' local edits.
   phone shows up as a conflict, with its sizes, dates and the `resolve`
   command to run.
 
-**Followers (Vostro)** keep a base too. A local edit there is listed rather
+**Follow-only computers** keep a base too. A local edit there is listed rather
 than silently overwritten, so `resolve --keep here` can upload it, as an
 explicit reviewed one-off.
 
@@ -101,13 +103,14 @@ phone MD5 cache, and written after every phone apply. The first run after
 upgrading takes the current matching files as the base, and lists anything
 different as a conflict, never as an edit to send.
 
-Example (the Nov 23 conflict, "For A Reason.mp3": the phone's copy has
-timed lyrics from Nov 9; the laptop and Drive copies are from May):
-- With the phone two-way: `status` shows "phone → here: update For A
-  Reason.mp3 (edited on the phone Nov 9)", then "here → Drive: update", and
+Example (a real conflict: the phone's copy of "song.mp3" has timed
+lyrics saved on the phone on Nov 9; the laptop and Drive copies are from
+May):
+- With the phone two-way: `status` shows "phone → here: update song.mp3
+  (edited on the phone Nov 9)", then "here → Drive: update", and
   `apply` does both.
 - With the phone follow: `status` shows the conflict and suggests
-  `dhaara resolve music "hindi/deemix/Karan Aujla - For A Reason.mp3" --keep phone`.
+  `dhaara resolve music "hindi/song.mp3" --keep phone`.
 
 ## Faster checks
 
@@ -139,7 +142,7 @@ Requests for the 51-folder / 2,870-file music folder:
   - `files/root` returns 404 under `drive.file`. Under the flat index, the
     top folder's ID comes from the parents of `'root' in parents` items.
 - Changes feed: save `startPageToken` and ask Drive "what changed since?".
-  It sees edits from the Vostro and the website too. Full relist when the
+  It sees edits from other computers and the website too. Full relist when the
   index is missing or old, the token is rejected, a reply contradicts the
   index, or with `--relist`.
 - Apply keeps the full final verify; with the index it costs 1–3 requests.
@@ -176,17 +179,16 @@ Requests for the 51-folder / 2,870-file music folder:
 
 ## Streaming to mpv on the phone
 
-- Credential: a service account `dhaara-stream` in the existing project
-  (no roles). You share chosen folders with its email as Viewer. It never
-  expires and needs no consent screen. Sync keeps using your own sign-in.
-- `dhaara serve`: a relay on `127.0.0.1` (run on the phone in Termux, or on
-  the laptop over Wi-Fi). It adds the credential and passes requests,
-  including `Range`, to Drive's `alt=media`: original quality, all tracks,
-  seeking.
-- `dhaara playlist drive:PATH > x.m3u`: one entry per video, in name order,
-  pointing at the relay.
-- Check first: the service account sees the shared folder, and a signed-in
-  download avoids Drive's "Quota exceeded" page.
+Done on 2026-12-07 outside dhaara, in
+[extras/mpv-android](../extras/mpv-android). It replaces the earlier plan
+of a service account plus a relay (`dhaara serve`) on the phone.
+
+- An API key restricted to the Drive API. It reads only files shared
+  "anyone with the link", so there's no sign-in on the phone.
+- An mpv Lua script on the phone, loaded by a `script=` line in mpv's
+  mpv.conf. A pasted Drive link becomes `files/ID?alt=media&key=...`: the
+  original file, all tracks, seeking, and nothing saved.
+- Later: `dhaara playlist` for a whole shared folder.
 
 ## Plan and apply internals
 
@@ -208,10 +210,10 @@ Requests for the 51-folder / 2,870-file music folder:
 | 0 | Structured steps, Drive prediction, lock (done 2026-11-23) | |
 | 1 | Parallel listing and per-run cache (done 2026-11-23; the flat index moved to 5) | v0.0.4 |
 | 2 | Config, `add` / `status` / `apply` / `forget`, merged plan (done 2026-11-23) | v0.1.0 |
-| 3 | `copy`, `ls`, `link`, `share`; `upload` and `download` replaced (done 2026-11-24) | |
-| 4 | History, restore points, `restore`, `prune`, `backup --full` skip, `resolve`, phone `--two-way`, base per phone, conflicts shown with dates and sizes | v0.2.0 |
+| 3 | `copy`, `ls`, `link`, `share`; `upload` and `download` replaced (done 2026-11-24) | v0.2.0 |
+| 4 | History, restore points, `restore`, `prune`, `backup --full` skip, `resolve`, phone `--two-way`, base per phone, conflicts shown with dates and sizes | v0.3.0 |
 | 5 | Flat index and changes feed | |
-| 6 | Streaming: service-account sign-in, `serve`, `playlist` | |
+| 6 | Streaming: API key and mpv script (done 2026-12-07, in `extras/`); `playlist` later | |
 | 7 | `doctor`, `login`, `--json`, completion, batch requests, phone case-clash warning | |
 | 8 | Cloud runner: job files in `dhaara data/jobs/`, run on Google's side (deferred) | |
 
@@ -235,9 +237,8 @@ The fake Drive needs a flat `files.list` and a changes feed.
 - Backup model: history and restore points; `--full` stays as an option.
 - Phone file source: the laptop's copy (USB); no automatic fallback to
   Drive. An explicit `--from-drive` may come later.
-- Streaming credential: a service account with folders shared to it.
-- OAuth app published (2026-11-23), so sign-ins no longer expire after
-  7 days.
+- Streaming: an API key and an mpv script, for files shared by link.
+- Publish the OAuth app, so sign-ins don't expire after 7 days.
 - Cloud runner: preferred, deferred.
 
 ## Left out on purpose
