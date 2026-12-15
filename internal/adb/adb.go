@@ -52,6 +52,130 @@ type Device struct {
 	// IsPart reports whether a file name is a leftover copy in progress;
 	// List leaves those out.
 	IsPart func(name string) bool
+	// SharedStorage is where Android's media index looks, as a real path.
+	// "" means /storage/, as on a phone; tests change it.
+	SharedStorage string
+}
+
+// Music players and galleries don't read folders: they read Android's media
+// index (MediaStore). Since Android 11, a file written over adb is entered
+// there as "pending", hidden from apps and with no title or artist, and it
+// stays that way until something asks Android to scan it. MediaIndex finds
+// such files, and Scan asks Android to scan the folder. A scan reads only
+// files that are new or held back, and only their tags; it never changes a
+// file.
+
+// MediaIndex is what Android's media index says about the folder.
+type MediaIndex struct {
+	Skipped string   // why Android can't be asked (an old Android, a folder outside shared storage); "" when it can
+	Hidden  []string // files (paths inside Root) that Android holds back from apps
+}
+
+// mediaBase returns the folder's real path, which is how Android's media
+// index names files (/storage/emulated/0/..., never /sdcard/...). base is
+// "" when the folder doesn't exist yet; skipped says why Android can't be
+// asked.
+func (a *Device) mediaBase(ctx context.Context) (base, skipped string, err error) {
+	out, err := a.shell(ctx, "cd "+shellQuote(a.Root)+" 2>/dev/null || exit 0; pwd -P; getprop ro.build.version.sdk 2>/dev/null; true", "")
+	if err != nil {
+		return "", "", err
+	}
+	lines := strings.Split(strings.TrimRight(out, "\n"), "\n")
+	base = strings.TrimSpace(lines[0])
+	if base == "" {
+		return "", "", nil
+	}
+	if !strings.HasPrefix(base, cmp.Or(a.SharedStorage, "/storage/")) {
+		return "", "the folder isn't in the phone's shared storage, which is all Android's media index covers", nil
+	}
+	sdk := ""
+	if len(lines) > 1 {
+		sdk = strings.TrimSpace(lines[1])
+	}
+	if n, err := strconv.Atoi(sdk); err != nil || n < 30 {
+		return "", "the phone runs Android 10 or older (API level " + cmp.Or(sdk, "unknown") + ")", nil
+	}
+	return base, "", nil
+}
+
+// MediaIndex lists the files in the folder that Android's media index holds
+// back from apps. It changes nothing.
+func (a *Device) MediaIndex(ctx context.Context) (MediaIndex, error) {
+	base, skipped, err := a.mediaBase(ctx)
+	if err != nil || base == "" {
+		return MediaIndex{Skipped: skipped}, err
+	}
+	// Android lists pending entries only to the app that wrote them, which
+	// for files written over adb is the shell running this query.
+	where := "is_pending=1 AND _data LIKE " + likePrefix(base+"/")
+	out, err := a.shell(ctx, "content query --uri "+shellQuote("content://media/external/file?includePending=1")+
+		" --projection _data --where "+shellQuote(where), "")
+	if err != nil {
+		return MediaIndex{}, err
+	}
+	hidden, err := parseHidden(out, base)
+	return MediaIndex{Hidden: hidden}, err
+}
+
+// likePrefix is an SQL LIKE pattern, quoted, matching every path that
+// starts with p.
+func likePrefix(p string) string {
+	r := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`, `'`, `''`)
+	return "'" + r.Replace(p) + `%' ESCAPE '\'`
+}
+
+// parseHidden reads the reply to the query in MediaIndex: one
+// "Row: N _data=PATH" line per entry, or "No result found.".
+func parseHidden(out, base string) ([]string, error) {
+	out = strings.TrimSpace(out)
+	if out == "No result found." {
+		return nil, nil
+	}
+	if !strings.HasPrefix(out, "Row: ") {
+		return nil, fmt.Errorf("Android's media index: %s", firstLines(out))
+	}
+	var hidden []string
+	for line := range strings.Lines(out) {
+		_, p, ok := strings.Cut(strings.TrimRight(line, "\n"), " _data=")
+		if !ok || !strings.HasPrefix(line, "Row: ") {
+			continue // the rest of a name with a line break in it
+		}
+		if rel, ok := strings.CutPrefix(p, base+"/"); ok && filepath.IsLocal(rel) {
+			hidden = append(hidden, rel)
+		}
+	}
+	slices.Sort(hidden)
+	return hidden, nil
+}
+
+// Scan asks Android to scan the folder, so its media index lists every file
+// in it. skipped says why Android wasn't asked.
+func (a *Device) Scan(ctx context.Context) (skipped string, err error) {
+	base, skipped, err := a.mediaBase(ctx)
+	if err != nil || base == "" {
+		return skipped, err
+	}
+	out, err := a.shell(ctx, "content call --uri content://media --method scan_file --arg "+shellQuote(base), "")
+	if err != nil {
+		return "", err
+	}
+	// The reply is "Result: Bundle[...]"; what's inside differs between
+	// Android versions, so only the start is checked.
+	if !strings.HasPrefix(strings.TrimSpace(out), "Result:") {
+		return "", fmt.Errorf("Android's media scan: %s", firstLines(out))
+	}
+	return "", nil
+}
+
+// firstLines shortens an error from the phone (often a Java stack) for the
+// user.
+func firstLines(s string) string {
+	lines := strings.SplitN(strings.TrimSpace(s), "\n", 3)
+	s = strings.Join(lines[:min(len(lines), 2)], ": ")
+	if r := []rune(s); len(r) > 200 {
+		s = string(r[:200]) + "..."
+	}
+	return cmp.Or(s, "no reply")
 }
 
 // adb runs adb with args, aimed at the chosen phone.

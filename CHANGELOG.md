@@ -3,8 +3,21 @@
 Each release is installed with
 `go install github.com/snehilshah/dhaara/cmd/dhaara@VERSION`.
 
-## Unreleased
+## v0.2.1 (2026-12-15)
 
+Songs copied to a phone show up in music players right away.
+
+- Since Android 11, Android's media index hides files copied over adb until
+  it scans them, so new songs were missing from music players (#1). After
+  copying or moving files, `apply` now asks Android once to scan the phone's
+  folder, which takes a second or two and changes no file, then checks that
+  nothing is still hidden. Files Android still hides are listed as
+  `NOT INDEXED`, and the run ends with problems.
+- `status` lists files on the phone that Android hides from an earlier copy
+  (`index on the phone ...`), and `apply` has them scanned without copying
+  them again.
+- The `Phone:` summary counts only the moves, removals and copies that
+  worked.
 - Docs for open-sourcing: a new README, the detailed
   [guide](docs/GUIDE.md), this changelog, a [roadmap](docs/ROADMAP.md) and
   an MIT license.

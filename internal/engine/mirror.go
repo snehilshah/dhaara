@@ -124,19 +124,7 @@ func planMirror(remote map[string]remoteFile, local map[string]mirrorLocal, md5 
 // printMirrorPlan shows the plan; fetchVerb is "download" or "copy to the phone".
 func printMirrorPlan(ui *term.Console, p mirrorPlan, fetchVerb, where string) {
 	would := func(s string) string { return s }
-	list := func(title string, lines []string) {
-		if len(lines) == 0 {
-			return
-		}
-		ui.Printf("%s: %d", title, len(lines))
-		for i, l := range lines {
-			if i == 100 {
-				ui.Printf("  ... and %d more", len(lines)-100)
-				break
-			}
-			ui.Printf("  %s", l)
-		}
-	}
+	list := func(title string, lines []string) { printLines(ui, title, lines) }
 	ui.Printf("Same as Drive: %d files.", p.same)
 	var lines []string
 	for _, m := range p.moves {
@@ -162,5 +150,20 @@ func printMirrorPlan(ui *term.Console, p mirrorPlan, fetchVerb, where string) {
 	}
 	if p.empty() && len(p.conflicts) == 0 {
 		ui.Printf("Nothing to do: %s matches Drive.", where)
+	}
+}
+
+// printLines shows a titled list, if it isn't empty.
+func printLines(ui *term.Console, title string, lines []string) {
+	if len(lines) == 0 {
+		return
+	}
+	ui.Printf("%s: %d", title, len(lines))
+	for i, l := range lines {
+		if i == 100 {
+			ui.Printf("  ... and %d more", len(lines)-100)
+			break
+		}
+		ui.Printf("  %s", l)
 	}
 }

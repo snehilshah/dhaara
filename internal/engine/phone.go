@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -28,6 +29,13 @@ import (
 // its MD5, worked out on the phone right before, is the one on the removed
 // list. Copies go to a hidden ".dhaara-push.part" file and are renamed into
 // place only after their MD5 checks out on the phone.
+//
+// Music players and galleries read Android's media index, not folders, and
+// since Android 11 that index hides files written over adb until Android is
+// asked to scan them. So after copying or moving files, apply asks Android to
+// scan the folder once, then checks that nothing is still hidden. The check
+// lists files hidden from earlier runs too, and apply has them scanned without
+// copying them again.
 
 // phoneDevice is what runPhone needs from the phone. adbDevice is the real
 // one; tests use a folder.
@@ -39,6 +47,8 @@ type phoneDevice interface {
 	Move(ctx context.Context, moves []adb.Move) (map[string]bool, error)
 	Push(ctx context.Context, p adb.Push) error
 	RemoveEmptyDirs(ctx context.Context, rels []string) error
+	MediaIndex(ctx context.Context) (adb.MediaIndex, error)
+	Scan(ctx context.Context) (skipped string, err error)
 }
 
 // newPhoneDevice is replaced in tests.
@@ -65,9 +75,7 @@ var newPhoneDevice = func(cfg Config) (phoneDevice, error) {
 // unfinished downloads so a later run (and List) knows to skip them.
 func newADBDevice(adbPath, root string) *adb.Device {
 	return &adb.Device{ADB: adbPath, Root: root, PartName: partPrefix + "push" + partSuffix,
-		IsPart: func(name string) bool {
-			return strings.HasPrefix(name, partPrefix) && strings.HasSuffix(name, partSuffix)
-		}}
+		IsPart: isPhonePart}
 }
 
 func fileExists(p string) bool {
@@ -138,6 +146,13 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 	}
 	ui.Printf("On the phone: %d files.", len(local))
 	printExcluded(ui, "on the phone", excludedPhone)
+	media, err := dev.MediaIndex(ctx)
+	if err != nil {
+		ui.Printf("Couldn't check Android's media index: %v", err)
+		slog.Warn("cannot check the media index", "err", err)
+	} else if media.Skipped != "" {
+		slog.Info("media index not checked", "why", media.Skipped)
+	}
 
 	key := sha256.Sum256([]byte("phone\x00" + cfg.PhoneDir + "\x00" + cfg.RemoteName))
 	pst, err := openState(filepath.Join(cfg.StateDir, "phone-"+hex.EncodeToString(key[:8])))
@@ -213,9 +228,15 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 		notes = append(notes, fmt.Sprintf("can't copy (missing or different in %s; the first stage of dhaara apply updates it, or fix it there): %s", from, rel))
 	}
 
-	steps := mirrorSteps(plan, md5s, "phone")
+	hidden := hiddenInPlace(media.Hidden, local, plan)
+	steps := append(mirrorSteps(plan, md5s, "phone"), indexSteps(hidden)...)
 	if cfg.applying == nil { // the check: save the plan, change nothing
 		printMirrorPlan(ui, plan, "copy to the phone", "on the phone")
+		var lines []string
+		for _, s := range indexSteps(hidden) {
+			lines = append(lines, s.Line)
+		}
+		printLines(ui, "Hidden from music players and galleries (not in Android's media index yet)", lines)
 		if len(notReady) > 0 {
 			ui.Printf("Can't copy: %d files on Drive are missing or different in %s (a two-way pairing there sends them to Drive first):", len(notReady), from)
 			for i, rel := range notReady {
@@ -235,7 +256,12 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 		}
 		return err
 	}
-	plan = filterMirror(plan, md5s, "phone", matchSteps(ui, cfg.applying, steps))
+	keep := matchSteps(ui, cfg.applying, steps)
+	plan = filterMirror(plan, md5s, "phone", keep)
+	reindex := false
+	for _, s := range indexSteps(hidden) {
+		reindex = reindex || keep[s.Key]
+	}
 	if err := checkMassRemoval(len(plan.remove), len(local), "on the phone", cfg); err != nil {
 		return err
 	}
@@ -244,7 +270,7 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 		pushes = append(pushes, adb.Push{Local: filepath.Join(from, r.Rel), Rel: r.Rel, MD5: r.MD5})
 	}
 
-	var problems int
+	var problems, nMoved, nRemoved, nCopied int
 	var emptied []string
 	if len(plan.moves) > 0 {
 		var mv []adb.Move
@@ -261,6 +287,7 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 				ui.Printf("FAILED  moving %s on the phone", m.From)
 				continue
 			}
+			nMoved++
 			emptied = append(emptied, parentDirs(m.From)...)
 			l := local[m.From]
 			pst.Remember(&LocalFile{Rel: m.To, Size: l.Size, MtimeNs: l.MtimeNs}, md5s[m.From])
@@ -277,6 +304,7 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 				ui.Printf("NOT REMOVED  %s (it changed on the phone since it was checked)", rel)
 				continue
 			}
+			nRemoved++
 			emptied = append(emptied, parentDirs(rel)...)
 			slog.Info("removed on the phone", "file", rel)
 		}
@@ -307,17 +335,104 @@ func Phone(ctx context.Context, cfg Config, ui *term.Console) error {
 			slog.Error("push failed", "file", p.Rel, "err", err)
 			continue
 		}
+		nCopied++
 		done += p.Size()
 		slog.Info("copied to the phone", "file", p.Rel)
 	}
 	ui.ClearStatus()
-	ui.Printf("Phone: %d moved, %d removed, %d copied (%s in %s).", len(plan.moves), len(plan.remove),
-		len(pushes), term.Size(done), term.Duration(time.Since(started)))
+	ui.Printf("Phone: %d moved, %d removed, %d copied (%s in %s).", nMoved, nRemoved, nCopied,
+		term.Size(done), term.Duration(time.Since(started)))
+	indexed := ""
+	if nMoved+nCopied > 0 || reindex {
+		var ok bool
+		indexed, ok = scanOnPhone(ctx, dev, ui, cfg.Exclude)
+		if !ok {
+			problems++
+		}
+	}
 	if problems > 0 {
 		return ErrProblems
 	}
-	ui.Println("The phone's folder matches Drive. Apps that index files (a music player, a gallery) see the changes on their next scan.")
+	switch indexed {
+	case "":
+		ui.Println("The phone's folder matches Drive.")
+	case "yes":
+		ui.Println("The phone's folder matches Drive, and Android has indexed it: music players and galleries list the new files on their next refresh.")
+	default:
+		ui.Printf("The phone's folder matches Drive. Android wasn't asked to index the files (%s); music players and galleries list them after its next media scan.", indexed)
+	}
 	return nil
+}
+
+// hiddenInPlace lists the files Android's media index hides that stay where
+// they are: the plan doesn't copy over, move or remove them.
+func hiddenInPlace(hidden []string, local map[string]mirrorLocal, p mirrorPlan) []string {
+	busy := map[string]bool{}
+	for _, r := range p.fetch {
+		busy[r.Rel] = true
+	}
+	for _, m := range p.moves {
+		busy[m.From] = true
+	}
+	for _, rel := range p.remove {
+		busy[rel] = true
+	}
+	var out []string
+	for _, rel := range hidden {
+		if _, ok := local[rel]; ok && !busy[rel] {
+			out = append(out, rel)
+		}
+	}
+	return out
+}
+
+// indexSteps are the plan's steps for files on the phone that Android hides
+// from apps. Apply has them scanned; nothing is copied.
+func indexSteps(hidden []string) []planStep {
+	var out []planStep
+	for _, rel := range hidden {
+		out = append(out, step(planStep{Op: "index", RunsOn: "phone", Path: rel,
+			Line: fmt.Sprintf("index on the phone %s (hidden from music players)", rel)}))
+	}
+	return out
+}
+
+// scanOnPhone asks Android to scan the phone's folder, so music players and
+// galleries list what was copied or moved there, then checks that Android
+// hides nothing. indexed is "yes", or why Android wasn't asked; ok is false
+// if files are still hidden or Android couldn't be asked.
+func scanOnPhone(ctx context.Context, dev phoneDevice, ui *term.Console, excl []string) (indexed string, ok bool) {
+	skipped, err := dev.Scan(ctx)
+	if skipped != "" {
+		return skipped, true
+	}
+	if err == nil {
+		var media adb.MediaIndex
+		if media, err = dev.MediaIndex(ctx); err == nil {
+			var still []string
+			for _, rel := range media.Hidden {
+				if !exclude.Match(rel, excl) && !isPhonePart(rel) {
+					still = append(still, rel)
+				}
+			}
+			if len(still) == 0 {
+				return "yes", true
+			}
+			printLines(ui, "NOT INDEXED: Android still hides these files from music players and galleries", still)
+		}
+	}
+	if err != nil {
+		ui.Printf("NOT INDEXED: asking Android to index the phone's folder failed: %v", err)
+		slog.Error("media scan failed", "err", err)
+	}
+	ui.Println("The files themselves are in place and checked. Run dhaara status again; apply then asks Android again, without copying anything.")
+	return "", false
+}
+
+// isPhonePart reports whether a path on the phone is a copy in progress.
+func isPhonePart(rel string) bool {
+	name := path.Base(rel)
+	return strings.HasPrefix(name, partPrefix) && strings.HasSuffix(name, partSuffix)
 }
 
 // Cached returns a remembered MD5 for a file of this size and time.

@@ -103,6 +103,21 @@ Each file arrives on the phone under a temporary name (`.dhaara-push.part`),
 its MD5 is checked there, and only then is it renamed into place, so a
 broken transfer never looks like a real file.
 
+**Music players and galleries.** These apps don't read folders; they read
+Android's media index. Since Android 11, the index hides a file copied over
+adb (it is "pending", with no title or artist) until Android is asked to
+scan it, and that can take until the next day or a restart. So after
+copying or moving files, `apply` asks Android once to scan the phone's
+folder. The scan reads only files that are new or hidden, and only their
+tags, and takes a second or two. Then `apply` checks that Android hides
+nothing; files it still hides are listed as `NOT INDEXED`, and the run ends
+with problems.
+
+`status` also lists files Android still hides from an earlier copy, as
+`index on the phone ...`, and `apply` has them scanned without copying them
+again. Phones on Android 10 or older, and folders outside the phone's shared
+storage (`/sdcard`), are left to Android's own scans.
+
 ### snapshot
 
 Copies the whole Drive folder into `<folder> snapshots/<date>` next to it,

@@ -30,7 +30,7 @@ func newPairingEnv(t *testing.T) *pairingEnv {
 	if _, err := e.download(context.Background(), pe.phoneDir, nil); err != nil {
 		t.Fatal(err)
 	}
-	pe.phone = &dirPhone{pe.phoneDir}
+	pe.phone = &dirPhone{root: pe.phoneDir}
 	old := newPhoneDevice
 	newPhoneDevice = func(Config) (phoneDevice, error) { return pe.phone, nil }
 	t.Cleanup(func() { newPhoneDevice = old })
@@ -139,7 +139,7 @@ func (offPhone) Check(context.Context) error { return gdrive.Fatalf("no phone re
 func TestPairingPhoneAway(t *testing.T) {
 	pe := newPairingEnv(t)
 	before := pe.phoneTree()
-	pe.phone = offPhone{&dirPhone{pe.phoneDir}}
+	pe.phone = offPhone{&dirPhone{root: pe.phoneDir}}
 	pe.curate()
 	if err := pe.status(); err != nil {
 		t.Fatalf("status: %v\n%s", err, pe.out)

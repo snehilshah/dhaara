@@ -30,7 +30,8 @@ Nothing was changed. Details: dhaara status -v    Apply: dhaara apply
   changed on both sides is a conflict and is left alone.
 - **Android phones over adb.** USB or wireless debugging. Files come from
   the computer's copy, so nothing is downloaded from Drive. Each one is
-  checked by MD5 on the phone before it's put in place.
+  checked by MD5 on the phone before it's put in place, and Android is asked
+  to index it, so music players list it right away.
 - **Copy single files and folders.** `dhaara copy ~/report.pdf drive:Work/`
   works both ways, skips files that are already there, and asks before
   replacing anything. `ls`, `link` and `share` cover the rest.

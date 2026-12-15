@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -573,8 +574,14 @@ func TestSnapshotCopiesOnDrive(t *testing.T) {
 	sameTrees(t, "resumed snapshot", e.fd.treePath(t, "UpdateMusic snapshots", date+" (2)"), original)
 }
 
-// dirPhone is a phone made of a local folder.
-type dirPhone struct{ root string }
+// dirPhone is a phone made of a local folder. Like Android, its media index
+// hides each copied file until the folder is scanned; files in stuck stay
+// hidden.
+type dirPhone struct {
+	root          string
+	hidden, stuck map[string]bool
+	scans, pushes int
+}
 
 func (p *dirPhone) Check(context.Context) error { return nil }
 
@@ -633,7 +640,31 @@ func (p *dirPhone) Push(_ context.Context, pp adb.Push) error {
 	}
 	dst := filepath.Join(p.root, pp.Rel)
 	os.MkdirAll(filepath.Dir(dst), 0o755)
+	if p.hidden == nil {
+		p.hidden = map[string]bool{}
+	}
+	p.hidden[pp.Rel] = true
+	p.pushes++
 	return os.WriteFile(dst, b, 0o644)
+}
+
+func (p *dirPhone) MediaIndex(context.Context) (adb.MediaIndex, error) {
+	var out adb.MediaIndex
+	for rel := range p.hidden {
+		out.Hidden = append(out.Hidden, rel)
+	}
+	slices.Sort(out.Hidden)
+	return out, nil
+}
+
+func (p *dirPhone) Scan(context.Context) (string, error) {
+	p.scans++
+	for rel := range p.hidden {
+		if !p.stuck[rel] || !fileExists(filepath.Join(p.root, rel)) {
+			delete(p.hidden, rel)
+		}
+	}
+	return "", nil
 }
 
 func (p *dirPhone) RemoveEmptyDirs(_ context.Context, rels []string) error {
@@ -721,7 +752,60 @@ func testPhoneFollowsDrive(t *testing.T, dev func(root string) phoneDevice) {
 }
 
 func TestPhoneFollowsDrive(t *testing.T) {
-	testPhoneFollowsDrive(t, func(root string) phoneDevice { return &dirPhone{root} })
+	testPhoneFollowsDrive(t, func(root string) phoneDevice { return &dirPhone{root: root} })
+}
+
+// Files Android's media index hides are scanned after copying, and ones
+// hidden from an earlier run are planned and scanned without copying them
+// again.
+func TestPhoneMediaIndex(t *testing.T) {
+	ctx := context.Background()
+	e := newSyncEnv(t)
+	if _, err := e.run(ctx); err != nil {
+		t.Fatal(err)
+	}
+	phone := &dirPhone{root: t.TempDir()}
+	if err := e.phone(ctx, phone, nil); err != nil {
+		t.Fatalf("%v\n%s", err, e.out)
+	}
+	if phone.pushes == 0 || phone.scans != 1 || len(phone.hidden) != 0 {
+		t.Fatalf("after copying %d files: %d scans, still hidden %v", phone.pushes, phone.scans, phone.hidden)
+	}
+	if !strings.Contains(e.out.String(), "Android has indexed it") {
+		t.Errorf("apply doesn't say the files were indexed:\n%s", e.out)
+	}
+
+	var rels []string
+	for rel := range readDir(t, phone.root, e.cfg.Exclude) {
+		rels = append(rels, rel)
+	}
+	slices.Sort(rels)
+	phone.hidden = map[string]bool{rels[0]: true, rels[1]: true}
+	phone.pushes = 0
+	e.out.Reset()
+	if err := e.phoneCheck(ctx, phone, nil); err != nil {
+		t.Fatalf("check: %v\n%s", err, e.out)
+	}
+	if p := e.planFor("phone", e.src); p == nil || len(p.Steps) != 2 || p.Steps[0].Op != "index" {
+		t.Fatalf("want 2 index steps, got %+v\n%s", p, e.out)
+	}
+	if !strings.Contains(e.out.String(), "index on the phone "+rels[0]) || phone.scans != 1 {
+		t.Errorf("the check should list the hidden files and not scan (%d scans):\n%s", phone.scans, e.out)
+	}
+	if err := e.phone(ctx, phone, nil); err != nil {
+		t.Fatalf("%v\n%s", err, e.out)
+	}
+	if phone.scans != 2 || len(phone.hidden) != 0 || phone.pushes != 0 {
+		t.Errorf("apply: %d scans, %d copies, still hidden %v", phone.scans, phone.pushes, phone.hidden)
+	}
+
+	// A file Android won't index is reported, and apply ends with problems.
+	phone.hidden = map[string]bool{rels[0]: true}
+	phone.stuck = map[string]bool{rels[0]: true}
+	e.out.Reset()
+	if err := e.phone(ctx, phone, nil); !errors.Is(err, ErrProblems) || !strings.Contains(e.out.String(), "NOT INDEXED") {
+		t.Errorf("want NOT INDEXED and problems, got %v\n%s", err, e.out)
+	}
 }
 
 // TestPhoneShellScripts runs the real adb code against a stand-in "adb" that
