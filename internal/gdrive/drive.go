@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
@@ -143,9 +144,7 @@ func (d *Drive) once(ctx context.Context, method, rawURL string, body []byte, hd
 		return nil, tok, err
 	}
 	req.ContentLength = int64(len(body))
-	for k, v := range hdr {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, hdr)
 	req.Header.Set("Authorization", "Bearer "+tok)
 
 	done := make(chan struct{})
@@ -200,9 +199,7 @@ func (d *Drive) Stream(ctx context.Context, rawURL string, hdr http.Header, fn f
 	if err != nil {
 		return err
 	}
-	for k, v := range hdr {
-		req.Header[k] = v
-	}
+	maps.Copy(req.Header, hdr)
 	req.Header.Set("Authorization", "Bearer "+tok)
 	done := make(chan struct{})
 	defer close(done)
@@ -379,8 +376,8 @@ func (d *Drive) GetFile(ctx context.Context, id string) (File, error) {
 }
 
 func trimQuery(u string) string {
-	if i := strings.IndexByte(u, '?'); i >= 0 {
-		return u[:i]
+	if before, _, ok := strings.Cut(u, "?"); ok {
+		return before
 	}
 	return u
 }

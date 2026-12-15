@@ -9,6 +9,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -132,7 +133,7 @@ func parseHidden(out, base string) ([]string, error) {
 		return nil, nil
 	}
 	if !strings.HasPrefix(out, "Row: ") {
-		return nil, fmt.Errorf("Android's media index: %s", firstLines(out))
+		return nil, errors.New("the phone answered: " + firstLines(out))
 	}
 	var hidden []string
 	for line := range strings.Lines(out) {
@@ -162,7 +163,7 @@ func (a *Device) Scan(ctx context.Context) (skipped string, err error) {
 	// The reply is "Result: Bundle[...]"; what's inside differs between
 	// Android versions, so only the start is checked.
 	if !strings.HasPrefix(strings.TrimSpace(out), "Result:") {
-		return "", fmt.Errorf("Android's media scan: %s", firstLines(out))
+		return "", errors.New("the phone answered: " + firstLines(out))
 	}
 	return "", nil
 }

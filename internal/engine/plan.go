@@ -76,16 +76,6 @@ func (p *savedPlan) keys() map[string]bool {
 	return m
 }
 
-func (p *savedPlan) removals() int {
-	n := 0
-	for _, s := range p.Steps {
-		if s.Removal {
-			n++
-		}
-	}
-	return n
-}
-
 func (p *savedPlan) title() string {
 	switch p.Kind {
 	case "sync":

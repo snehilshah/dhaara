@@ -3,6 +3,12 @@
 Each release is installed with
 `go install github.com/snehilshah/dhaara/cmd/dhaara@VERSION`.
 
+## Unreleased
+
+- Maintenance: tests run on GitHub Actions (Go 1.25 and the newest Go),
+  code tidied with `go fix` and staticcheck, and `.gitignore` guards the
+  secret files.
+
 ## v0.2.1 (2026-12-15)
 
 Songs copied to a phone show up in music players right away.

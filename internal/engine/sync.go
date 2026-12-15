@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -205,7 +206,7 @@ func Sync(ctx context.Context, cfg Config, ui *term.Console) (SyncSummary, error
 		dest = filepath.Base(src)
 	}
 
-	dirs, files, exLocal, err := scanFolder(src, cfg.Exclude, ui)
+	_, files, exLocal, err := scanFolder(src, cfg.Exclude, ui)
 	if err != nil {
 		return sum, err
 	}
@@ -347,7 +348,8 @@ func Sync(ctx context.Context, cfg Config, ui *term.Console) (SyncSummary, error
 	}
 
 	removeEmptyDirs(src, emptied)
-	if dirs, _, _, err = scanFolder(src, cfg.Exclude, nil); err != nil {
+	dirs, _, _, err := scanFolder(src, cfg.Exclude, nil) // as they are after the removals here
+	if err != nil {
 		return sum, err
 	}
 
@@ -755,9 +757,7 @@ type drivePrediction struct {
 // removed list before it. It changes neither.
 func predictDrive(p syncPlan, localMD5 map[string]string, remote map[string]remoteFile, removed *removedList) drivePrediction {
 	files := make(map[string]remoteFile, len(remote))
-	for rel, r := range remote {
-		files[rel] = r
-	}
+	maps.Copy(files, remote)
 	for _, m := range p.driveMoves {
 		delete(files, m.from.Rel)
 		moved := m.from

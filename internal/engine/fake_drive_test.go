@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"math/rand/v2"
 	"mime"
 	"mime/multipart"
@@ -114,9 +115,7 @@ func (fd *fakeDrive) snapshotCounts() map[string]int {
 	fd.mu.Lock()
 	defer fd.mu.Unlock()
 	out := map[string]int{}
-	for k, v := range fd.counts {
-		out[k] = v
-	}
+	maps.Copy(out, fd.counts)
 	return out
 }
 
@@ -591,7 +590,7 @@ func (fd *fakeDrive) chunk(w http.ResponseWriter, r *http.Request, sid string, b
 
 func parseForm(s string) (map[string]string, error) {
 	out := map[string]string{}
-	for _, kv := range strings.Split(s, "&") {
+	for kv := range strings.SplitSeq(s, "&") {
 		k, v, _ := strings.Cut(kv, "=")
 		out[k] = v
 	}

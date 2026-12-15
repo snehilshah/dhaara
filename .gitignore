@@ -1,4 +1,8 @@
 /dhaara
 /cmd/dhaara/dhaara
-/driveup
 NOTES.md
+
+# Secrets belong in ~/.config/dhaara, never in the repo.
+client_secret*.json
+token.json
+drive-api-key

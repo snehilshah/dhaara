@@ -9,6 +9,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -310,12 +311,7 @@ func relDirOf(p string) string {
 }
 
 func failed(list []string, rel string) bool {
-	for _, x := range list {
-		if x == rel {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(list, rel)
 }
 
 func without[T comparable](all, drop []T) []T {
